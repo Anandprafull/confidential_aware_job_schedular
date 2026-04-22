@@ -1,0 +1,8 @@
+# No external dependencies required
+# Uses only Python standard library:
+# - dataclasses (Python 3.7+)
+# - datetime
+# - enum
+# - typing
+# - random
+# - time
