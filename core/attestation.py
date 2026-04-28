@@ -1,11 +1,17 @@
 """
 Attestation Token: Represents cryptographic proof of node security state.
+
+This module provides both simple token-based attestation (for POC) and
+realistic cryptographic validation (production simulation).
 """
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from attestation_crypto import AttestationQuote, AttestationValidationResult
 
 
 class TEEType(Enum):
@@ -32,6 +38,8 @@ class AttestationToken:
         issued_at: Timestamp when the attestation was generated
         expires_at: Timestamp when the attestation becomes invalid
         valid: Whether this token is cryptographically valid
+        quote: (Optional) Underlying AttestationQuote for crypto validation
+        validation_result: (Optional) Result of cryptographic validation
     """
     token_id: str
     node_id: str
@@ -39,17 +47,42 @@ class AttestationToken:
     issued_at: datetime
     expires_at: datetime
     valid: bool = True
+    quote: Optional['AttestationQuote'] = None
+    validation_result: Optional['AttestationValidationResult'] = None
 
     def is_valid(self) -> bool:
         """
         Check if the attestation token is currently valid (not expired and cryptographically sound).
         
+        Validation checks:
+        1. Token not expired
+        2. Token marked as valid flag
+        3. If quote present: cryptographic signature valid
+        4. If quote present: nonce valid (replay prevention)
+        5. If quote present: PCR values verified
+        6. If quote present: certificate chain valid
+        7. If quote present: certificates not revoked
+        
         Returns:
-            True if token is valid and not expired, False otherwise
+            True if all validation checks pass, False otherwise
         """
+        # Basic validity flag
         if not self.valid:
             return False
-        return datetime.now() < self.expires_at
+        
+        # Check expiry
+        if datetime.now() >= self.expires_at:
+            return False
+        
+        # If quote present, perform cryptographic validation
+        if self.quote is not None:
+            if self.validation_result is None:
+                # Quote present but not validated yet
+                return False
+            return self.validation_result.is_valid
+        
+        # No quote = simple attestation (still valid if not expired)
+        return True
 
     def time_to_expiry(self) -> timedelta:
         """
@@ -72,6 +105,34 @@ class AttestationToken:
         """
         time_left = self.time_to_expiry()
         return timedelta(0) <= time_left < timedelta(minutes=threshold_minutes)
+
+    def validate_quote_cryptography(self) -> bool:
+        """
+        Perform cryptographic validation of the underlying quote.
+        
+        This is called during attestation to simulate production-level
+        cryptographic verification (signature, nonce, PCR, cert chain, CRL).
+        
+        Returns:
+            True if quote passes all cryptographic checks
+            
+        Raises:
+            ImportError: If attestation_crypto module not available
+        """
+        if self.quote is None:
+            return True  # No quote = nothing to validate
+        
+        try:
+            from attestation_crypto import AttestationValidator
+            validator = AttestationValidator()
+            self.validation_result = validator.validate(self.quote)
+            self.valid = self.validation_result.is_valid
+            return self.valid
+        except ImportError:
+            raise ImportError(
+                "attestation_crypto module not available. "
+                "Ensure attestation_crypto.py is in core/ directory."
+            )
 
     def __repr__(self) -> str:
         status = "VALID" if self.is_valid() else "EXPIRED"
